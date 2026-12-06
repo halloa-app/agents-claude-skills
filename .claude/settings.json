@@ -10,5 +10,41 @@
     },
     "enabledPlugins": {
         "ecc@ecc": true
+    },
+    "hooks": {
+        "SessionStart": [
+            {
+                "hooks": [
+                    {
+                        "type": "command",
+                        "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/closeout_gate.py\" session-start",
+                        "timeout": 20
+                    }
+                ]
+            }
+        ],
+        "Stop": [
+            {
+                "hooks": [
+                    {
+                        "type": "command",
+                        "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/closeout_gate.py\" stop",
+                        "timeout": 30
+                    }
+                ]
+            }
+        ],
+        "PreToolUse": [
+            {
+                "matcher": "mcp__hearthbot__set_thread_resolved",
+                "hooks": [
+                    {
+                        "type": "command",
+                        "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/closeout_gate.py\" resolve",
+                        "timeout": 30
+                    }
+                ]
+            }
+        ]
     }
 }
