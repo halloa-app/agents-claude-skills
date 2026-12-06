@@ -806,6 +806,15 @@ This repository publishes skills to **ClawHub** (clawhub.com) as the distributio
 
 **Quality Standard:** Each skill should save users 40%+ time while improving consistency/quality by 30%+.
 
+## Session closeout (enforced by hook)
+
+Before reporting work as finished or resolving a thread: (1) update the related repo
+docs with the docs-master skill, (2) add a Google Drive note in `Halloa/claude/shared`
+per its `00-HOW-TO-USE.md`, (3) update every related Linear ticket (status, comment,
+PR links). Record it in `~/.claude/closeout/<session_id>.json`; the hooks in
+`.claude/settings.json` refuse to resolve a thread without it. See
+[.claude/hooks/README.md](.claude/hooks/README.md).
+
 ## Self-learning
 
 When I correct you, or you catch yourself making a mistake: before continuing add the lesson as a one-line rule under ## Lessons, so it never happens again
