@@ -1,0 +1,130 @@
+name: "Design gate"
+
+# Cfir, 2026-12-14: "we need a designer gateway to check what built and compare", then
+# "part of the design loop". Step 13b of the create-feature flow (CLAUDE.md).
+#
+# Posts the commit status `design` on the head commit of every PR into `preview` or `main`:
+#   success  - the PR changes nothing a user sees (no app UI files in the diff), or
+#              Iris posted PASS for this exact commit, or
+#              Cfir typed `/design-override <reason>` on the PR himself
+#   pending  - UI files changed and there is no Iris verdict for this commit yet
+#   failure  - Iris posted DIFFS for this commit, or UI files changed and the PR body has no
+#              `Design-boards:` line
+#
+# Iris (.claude/agents/iris.md) posts her verdict as a PR comment containing, with the full
+# 40-char head sha:
+#   <!-- design-gate: verdict=PASS sha=<head sha> -->      (or DIFFS)
+# A verdict is bound to that one commit: any new push makes the status pending again.
+#
+# Same pattern as halloa-backend's "Rhea gate": pull_request_target / issue_comment run this file
+# from the base branch, so a PR cannot rewrite its own gate, and no PR code is checked out here.
+# The `design` status becomes blocking once Cfir adds it as a required check in the ruleset.
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, ready_for_review, edited]
+    branches: [preview, main]
+  issue_comment:
+    types: [created]
+
+permissions:
+  statuses: write
+  pull-requests: read
+  issues: read
+  contents: read
+
+concurrency:
+  group: design-gate-${{ github.event.pull_request.number || github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  gate:
+    if: >-
+      github.event_name == 'pull_request_target' ||
+      (github.event.issue.pull_request &&
+       (contains(github.event.comment.body, 'design-gate: verdict=') ||
+        contains(github.event.comment.body, '/design-override')))
+    runs-on: ${{ vars.CI_RUNNER == 'github' && 'ubuntu-latest' || fromJSON('["self-hosted","linux","x64","halloa-ci"]') }}
+    timeout-minutes: 3
+    steps:
+      - name: Set the design status
+        uses: actions/github-script@v7
+        env:
+          FOUNDER: cfircoo
+        with:
+          script: |
+            const FOUNDER = process.env.FOUNDER;
+            const CONTEXT = 'design';
+            // What a user can see: pages, components, styles, messages, public assets.
+            const UI = /^apps\/(portal|landing)\/(app|src|public|messages)\/.*\.(tsx|jsx|css|json|svg|png|webp)$/;
+            const NOT_UI = /(\.test\.|\.spec\.|\/e2e\/|\/__tests__\/|\/app\/api\/)/;
+            const MARK = /<!--\s*design-gate:\s*verdict=(PASS|DIFFS)\s+sha=([0-9a-f]{40})\s*-->/i;
+            const OVERRIDE = /^\s*\/design-override\b[ \t]*(.*)$/im;
+            const BOARDS = /^[\s>*_`-]*design-boards[\s*_`]*:[\s*_`]*(\S.*)$/im;
+            const { owner, repo } = context.repo;
+            const prNumber = context.payload.pull_request?.number ?? context.payload.issue?.number;
+
+            const { data: pr } = await github.rest.pulls.get({ owner, repo, pull_number: prNumber });
+            if (!['preview', 'main'].includes(pr.base.ref) || pr.state !== 'open') {
+              core.info(`PR #${prNumber} is ${pr.state} into ${pr.base.ref}; nothing to gate.`);
+              return;
+            }
+            const head = pr.head.sha;
+            const short = head.slice(0, 7);
+
+            const files = await github.paginate(github.rest.pulls.listFiles, {
+              owner, repo, pull_number: prNumber, per_page: 100,
+            });
+            const ui = files.map((f) => f.filename).filter((f) => UI.test(f) && !NOT_UI.test(f));
+            const boards = (pr.body || '').match(BOARDS)?.[1]?.trim();
+
+            const viaAgent = (c) =>
+              c.user?.type === 'Bot' ||
+              /claude|anthropic/i.test(c.performed_via_github_app?.slug || '');
+            const triggerId = context.eventName === 'issue_comment' ? context.payload.comment.id : null;
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner, repo, issue_number: prNumber, per_page: 100,
+            });
+            let decision = null;
+            for (const c of comments) {
+              if (c.user?.login !== FOUNDER) continue;
+              const body = c.body || '';
+              const m = body.match(MARK);
+              if (m && m[2].toLowerCase() === head) {
+                decision = { kind: m[1].toUpperCase(), comment: c };
+                continue;
+              }
+              const o = body.match(OVERRIDE);
+              if (o && !viaAgent(c) && (c.id === triggerId || body.includes(short))) {
+                decision = { kind: 'OVERRIDE', reason: o[1].trim(), comment: c };
+              }
+            }
+
+            let state, description;
+            const url = decision?.comment.html_url;
+            if (decision?.kind === 'OVERRIDE') {
+              state = 'success';
+              description = `Overridden by @${FOUNDER} on ${short}: ${decision.reason || 'no reason given'}`;
+            } else if (!ui.length) {
+              state = 'success';
+              description = 'No user-visible files changed';
+            } else if (!boards) {
+              state = 'failure';
+              description = `${ui.length} UI file(s) changed: add "Design-boards: V123, ..." (or "none - <reason>") to the PR body`;
+            } else if (!decision) {
+              state = 'pending';
+              description = `Waiting for Iris to compare ${short} with ${boards}`;
+            } else if (decision.kind === 'PASS') {
+              state = 'success';
+              description = `Iris PASS on ${short} (${boards})`;
+            } else {
+              state = 'failure';
+              description = `Iris found design diffs on ${short}. See her comment.`;
+            }
+            if (description.length > 140) description = description.slice(0, 137) + '...';
+
+            await github.rest.repos.createCommitStatus({
+              owner, repo, sha: head, state, context: CONTEXT, description,
+              ...(url ? { target_url: url } : {}),
+            });
+            core.notice(`#${prNumber} ${short}: design=${state} - ${description}`);
